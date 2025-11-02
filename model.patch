@@ -1,0 +1,597 @@
+diff --git a/frontend/app/(tabs)/historico.tsx b/frontend/app/(tabs)/historico.tsx
+index 0e69841..4cf4aea 100644
+--- a/frontend/app/(tabs)/historico.tsx
++++ b/frontend/app/(tabs)/historico.tsx
+@@ -6,6 +6,8 @@ import {
+   ScrollView,
+   TouchableOpacity,
+   Dimensions,
++  Modal,
++  Switch,
+ } from 'react-native';
+ import { SafeAreaView } from 'react-native-safe-area-context';
+ import { Ionicons } from '@expo/vector-icons';
+@@ -16,65 +18,108 @@ import { useApi } from '../../hooks/useApi';
+ 
+ const { width } = Dimensions.get('window');
+ 
++interface HistoricalField {
++  field_id: string;
++  field_name: string;
++  pillar_id: string;
++  pillar_name: string;
++  pillar_color: string;
++  unit?: string;
++  still_exists: boolean;
++}
++
+ export default function HistoricoScreen() {
+   const { pillars } = useStore();
+   const { request } = useApi();
+-  const [selectedPillar, setSelectedPillar] = useState<any>(null);
+-  const [selectedField, setSelectedField] = useState<any>(null);
+-  const [historicalData, setHistoricalData] = useState<any[]>([]);
++  
++  const [allFields, setAllFields] = useState<HistoricalField[]>([]);
++  const [selectedFields, setSelectedFields] = useState<Set<string>>(new Set());
++  const [historicalData, setHistoricalData] = useState<Record<string, any[]>>({});
++  const [settingsModalVisible, setSettingsModalVisible] = useState(false);
+ 
+   useEffect(() => {
+-    if (pillars.length > 0 && !selectedPillar) {
+-      setSelectedPillar(pillars[0]);
+-      if (pillars[0].fields.length > 0) {
+-        const firstNumericField = pillars[0].fields.find(
+-          (f: any) => f.type === 'number'
+-        );
+-        if (firstNumericField) {
+-          setSelectedField(firstNumericField);
+-        }
+-      }
+-    }
+-  }, [pillars]);
++    loadAllFields();
++  }, []);
+ 
+   useEffect(() => {
+-    if (selectedPillar && selectedField) {
++    if (selectedFields.size > 0) {
+       loadHistoricalData();
+     }
+-  }, [selectedPillar, selectedField]);
++  }, [selectedFields]);
++
++  const loadAllFields = async () => {
++    try {
++      const data = await request('/historical/fields/all');
++      setAllFields(data.fields);
++      
++      // Select first field by default
++      if (data.fields.length > 0) {
++        setSelectedFields(new Set([data.fields[0].field_id]));
++      }
++    } catch (error) {
++      console.error('Error loading fields:', error);
++    }
++  };
+ 
+   const loadHistoricalData = async () => {
+     try {
+-      const data = await request(
+-        `/historical/${selectedPillar.id}/${selectedField.id}`
+-      );
+-      setHistoricalData(data.data || []);
++      const dataPromises = Array.from(selectedFields).map(async (fieldId) => {
++        const field = allFields.find((f) => f.field_id === fieldId);
++        if (!field) return null;
++        
++        const data = await request(`/historical/${field.pillar_id}/${fieldId}`);
++        return { fieldId, data: data.data };
++      });
++
++      const results = await Promise.all(dataPromises);
++      const dataMap: Record<string, any[]> = {};
++      
++      results.forEach((result) => {
++        if (result) {
++          dataMap[result.fieldId] = result.data;
++        }
++      });
++
++      setHistoricalData(dataMap);
+     } catch (error) {
+       console.error('Error loading historical data:', error);
+     }
+   };
+ 
+-  const getChartData = () => {
+-    if (!historicalData || historicalData.length === 0) {
+-      return [];
++  const toggleFieldSelection = (fieldId: string) => {
++    const newSelection = new Set(selectedFields);
++    if (newSelection.has(fieldId)) {
++      if (newSelection.size > 1) {
++        newSelection.delete(fieldId);
++      }
++    } else {
++      if (newSelection.size < 3) {
++        newSelection.add(fieldId);
++      }
+     }
+-    return historicalData.map((point: any) => ({
++    setSelectedFields(newSelection);
++  };
++
++  const getChartData = (fieldId: string) => {
++    const data = historicalData[fieldId] || [];
++    if (data.length === 0) return [];
++    
++    return data.map((point: any) => ({
+       value: parseFloat(point.value) || 0,
+       label: new Date(point.date).toLocaleDateString('es', { month: 'short', day: 'numeric' }),
+     }));
+   };
+ 
+-  const numericFields = selectedPillar?.fields.filter(
+-    (f: any) => f.type === 'number'
+-  ) || [];
+-
+   return (
+     <SafeAreaView style={styles.container} edges={['top']}>
+       <View style={styles.header}>
+         <Text style={styles.title}>Histórico</Text>
++        <TouchableOpacity onPress={() => setSettingsModalVisible(true)}>
++          <Ionicons name="settings" size={24} color={Colors.dark.primary} />
++        </TouchableOpacity>
+       </View>
+ 
+-      {pillars.length === 0 ? (
++      {allFields.length === 0 ? (
+         <View style={styles.emptyState}>
+           <Ionicons name="bar-chart-outline" size={64} color={Colors.dark.textSecondary} />
+           <Text style={styles.emptyText}>No hay datos históricos</Text>
+@@ -82,123 +127,130 @@ export default function HistoricoScreen() {
+         </View>
+       ) : (
+         <ScrollView style={styles.scrollView}>
+-          <View style={styles.selectorContainer}>
+-            <Text style={styles.selectorLabel}>Pilar</Text>
+-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+-              {pillars.map((pillar) => (
++          {selectedFields.size === 0 ? (
++            <View style={styles.noSelectionState}>
++              <Ionicons name="eye-off-outline" size={48} color={Colors.dark.textSecondary} />
++              <Text style={styles.noSelectionText}>No hay campos seleccionados</Text>
++              <Text style={styles.noSelectionSubtext}>
++                Toca el engranaje para seleccionar campos
++              </Text>
++            </View>
++          ) : (
++            Array.from(selectedFields).map((fieldId) => {
++              const field = allFields.find((f) => f.field_id === fieldId);
++              if (!field) return null;
++
++              const data = getChartData(fieldId);
++
++              return (
++                <View key={fieldId} style={styles.chartContainer}>
++                  <View style={styles.chartHeader}>
++                    <View style={[styles.colorDot, { backgroundColor: field.pillar_color }]} />
++                    <View style={styles.chartTitleContainer}>
++                      <Text style={styles.chartTitle}>
++                        {field.field_name}
++                        {field.unit && ` (${field.unit})`}
++                      </Text>
++                      <Text style={styles.chartSubtitle}>{field.pillar_name}</Text>
++                    </View>
++                    {!field.still_exists && (
++                      <View style={styles.deletedBadge}>
++                        <Text style={styles.deletedBadgeText}>Eliminado</Text>
++                      </View>
++                    )}
++                  </View>
++
++                  {data.length === 0 ? (
++                    <View style={styles.noDataContainer}>
++                      <Text style={styles.noDataText}>No hay datos disponibles</Text>
++                    </View>
++                  ) : (
++                    <View style={styles.chart}>
++                      <LineChart
++                        data={data}
++                        width={width - 64}
++                        height={200}
++                        spacing={Math.max(50, (width - 64) / Math.min(data.length, 7))}
++                        color={field.pillar_color}
++                        thickness={3}
++                        startFillColor={field.pillar_color}
++                        endFillColor={Colors.dark.background}
++                        startOpacity={0.3}
++                        endOpacity={0.1}
++                        initialSpacing={10}
++                        noOfSections={4}
++                        yAxisColor={Colors.dark.border}
++                        xAxisColor={Colors.dark.border}
++                        yAxisTextStyle={{ color: Colors.dark.textSecondary, fontSize: 10 }}
++                        xAxisLabelTextStyle={{ color: Colors.dark.textSecondary, fontSize: 10 }}
++                        hideRules
++                        curved
++                      />
++                    </View>
++                  )}
++                </View>
++              );
++            })
++          )}
++        </ScrollView>
++      )}
++
++      <Modal visible={settingsModalVisible} animationType="slide" transparent>
++        <View style={styles.modalOverlay}>
++          <View style={styles.modalContent}>
++            <View style={styles.modalHeader}>
++              <Text style={styles.modalTitle}>Seleccionar Campos</Text>
++              <TouchableOpacity onPress={() => setSettingsModalVisible(false)}>
++                <Ionicons name="close" size={24} color={Colors.dark.text} />
++              </TouchableOpacity>
++            </View>
++
++            <Text style={styles.modalSubtitle}>
++              Selecciona hasta 3 campos para visualizar
++            </Text>
++
++            <ScrollView style={styles.fieldsList}>
++              {allFields.map((field) => (
+                 <TouchableOpacity
+-                  key={pillar.id}
+-                  onPress={() => {
+-                    setSelectedPillar(pillar);
+-                    const firstNumericField = pillar.fields.find(
+-                      (f: any) => f.type === 'number'
+-                    );
+-                    if (firstNumericField) {
+-                      setSelectedField(firstNumericField);
+-                    }
+-                  }}
+-                  style={[
+-                    styles.pillarChip,
+-                    selectedPillar?.id === pillar.id && {
+-                      backgroundColor: pillar.color,
+-                    },
+-                  ]}
++                  key={field.field_id}
++                  style={styles.fieldItem}
++                  onPress={() => toggleFieldSelection(field.field_id)}
+                 >
+-                  <Ionicons
+-                    name={pillar.icon as any}
+-                    size={20}
+-                    color={selectedPillar?.id === pillar.id ? 'white' : Colors.dark.text}
++                  <View style={styles.fieldItemLeft}>
++                    <View
++                      style={[styles.fieldColorDot, { backgroundColor: field.pillar_color }]}
++                    />
++                    <View style={styles.fieldItemInfo}>
++                      <Text style={styles.fieldItemName}>{field.field_name}</Text>
++                      <Text style={styles.fieldItemPillar}>{field.pillar_name}</Text>
++                    </View>
++                    {!field.still_exists && (
++                      <View style={styles.fieldDeletedBadge}>
++                        <Ionicons name="trash" size={12} color={Colors.dark.error} />
++                      </View>
++                    )}
++                  </View>
++                  <Switch
++                    value={selectedFields.has(field.field_id)}
++                    onValueChange={() => toggleFieldSelection(field.field_id)}
++                    trackColor={{ false: Colors.dark.border, true: Colors.dark.primary }}
++                    disabled={
++                      !selectedFields.has(field.field_id) && selectedFields.size >= 3
++                    }
+                   />
+-                  <Text
+-                    style={[
+-                      styles.pillarChipText,
+-                      selectedPillar?.id === pillar.id && styles.pillarChipTextSelected,
+-                    ]}
+-                  >
+-                    {pillar.name}
+-                  </Text>
+                 </TouchableOpacity>
+               ))}
+             </ScrollView>
+-          </View>
+ 
+-          {numericFields.length > 0 && (
+-            <View style={styles.selectorContainer}>
+-              <Text style={styles.selectorLabel}>Campo</Text>
+-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+-                {numericFields.map((field: any) => (
+-                  <TouchableOpacity
+-                    key={field.id}
+-                    onPress={() => setSelectedField(field)}
+-                    style={[
+-                      styles.fieldChip,
+-                      selectedField?.id === field.id && styles.fieldChipSelected,
+-                    ]}
+-                  >
+-                    <Text
+-                      style={[
+-                        styles.fieldChipText,
+-                        selectedField?.id === field.id && styles.fieldChipTextSelected,
+-                      ]}
+-                    >
+-                      {field.name}
+-                    </Text>
+-                  </TouchableOpacity>
+-                ))}
+-              </ScrollView>
+-            </View>
+-          )}
+-
+-          {selectedField && (
+-            <View style={styles.chartContainer}>
+-              <Text style={styles.chartTitle}>
+-                {selectedField.name}
+-                {selectedField.unit && ` (${selectedField.unit})`}
+-              </Text>
+-              {historicalData.length === 0 ? (
+-                <View style={styles.noDataContainer}>
+-                  <Text style={styles.noDataText}>No hay datos disponibles</Text>
+-                  <Text style={styles.noDataSubtext}>
+-                    Completa revisiones semanales para ver tu progreso
+-                  </Text>
+-                </View>
+-              ) : (
+-                <View style={styles.chart}>
+-                  <LineChart
+-                    data={getChartData()}
+-                    width={width - 48}
+-                    height={220}
+-                    spacing={50}
+-                    color={selectedPillar?.color || Colors.dark.primary}
+-                    thickness={3}
+-                    startFillColor={selectedPillar?.color || Colors.dark.primary}
+-                    endFillColor={Colors.dark.background}
+-                    startOpacity={0.3}
+-                    endOpacity={0.1}
+-                    initialSpacing={0}
+-                    noOfSections={4}
+-                    yAxisColor={Colors.dark.border}
+-                    xAxisColor={Colors.dark.border}
+-                    yAxisTextStyle={{ color: Colors.dark.textSecondary }}
+-                    xAxisLabelTextStyle={{ color: Colors.dark.textSecondary }}
+-                    hideRules
+-                    curved
+-                  />
+-                </View>
+-              )}
+-            </View>
+-          )}
+-
+-          {!selectedField && numericFields.length === 0 && (
+-            <View style={styles.noDataContainer}>
+-              <Text style={styles.noDataText}>No hay campos numéricos</Text>
+-              <Text style={styles.noDataSubtext}>
+-                Añade campos numéricos a tus pilares para visualizar datos
+-              </Text>
+-            </View>
+-          )}
+-        </ScrollView>
+-      )}
++            <TouchableOpacity
++              onPress={() => setSettingsModalVisible(false)}
++              style={styles.doneButton}
++            >
++              <Text style={styles.doneButtonText}>Hecho</Text>
++            </TouchableOpacity>
++          </View>
++        </View>
++      </Modal>
+     </SafeAreaView>
+   );
+ }
+@@ -209,6 +261,9 @@ const styles = StyleSheet.create({
+     backgroundColor: Colors.dark.background,
+   },
+   header: {
++    flexDirection: 'row',
++    justifyContent: 'space-between',
++    alignItems: 'center',
+     paddingHorizontal: 16,
+     paddingVertical: 16,
+     borderBottomWidth: 1,
+@@ -238,50 +293,22 @@ const styles = StyleSheet.create({
+     color: Colors.dark.textSecondary,
+     marginTop: 8,
+   },
+-  selectorContainer: {
+-    padding: 16,
+-  },
+-  selectorLabel: {
+-    fontSize: 16,
+-    fontWeight: '600',
+-    color: Colors.dark.text,
+-    marginBottom: 12,
+-  },
+-  pillarChip: {
+-    flexDirection: 'row',
++  noSelectionState: {
+     alignItems: 'center',
+-    backgroundColor: Colors.dark.card,
+-    paddingHorizontal: 16,
+-    paddingVertical: 10,
+-    borderRadius: 20,
+-    marginRight: 8,
+-    gap: 8,
++    justifyContent: 'center',
++    paddingTop: 80,
+   },
+-  pillarChipText: {
+-    fontSize: 14,
++  noSelectionText: {
++    fontSize: 18,
+     fontWeight: '600',
+-    color: Colors.dark.text,
+-  },
+-  pillarChipTextSelected: {
+-    color: 'white',
+-  },
+-  fieldChip: {
+-    backgroundColor: Colors.dark.card,
+-    paddingHorizontal: 16,
+-    paddingVertical: 10,
+-    borderRadius: 20,
+-    marginRight: 8,
+-  },
+-  fieldChipSelected: {
+-    backgroundColor: Colors.dark.primary,
++    color: Colors.dark.textSecondary,
++    marginTop: 16,
+   },
+-  fieldChipText: {
++  noSelectionSubtext: {
+     fontSize: 14,
+-    fontWeight: '600',
+-    color: Colors.dark.text,
+-  },
+-  fieldChipTextSelected: {
+-    color: 'white',
++    color: Colors.dark.textSecondary,
++    marginTop: 8,
++    textAlign: 'center',
+   },
+   chartContainer: {
+     backgroundColor: Colors.dark.card,
+@@ -290,11 +317,40 @@ const styles = StyleSheet.create({
+     padding: 16,
+     borderRadius: 12,
+   },
++  chartHeader: {
++    flexDirection: 'row',
++    alignItems: 'center',
++    marginBottom: 16,
++  },
++  colorDot: {
++    width: 12,
++    height: 12,
++    borderRadius: 6,
++    marginRight: 12,
++  },
++  chartTitleContainer: {
++    flex: 1,
++  },
+   chartTitle: {
+-    fontSize: 18,
++    fontSize: 16,
+     fontWeight: '600',
+     color: Colors.dark.text,
+-    marginBottom: 16,
++  },
++  chartSubtitle: {
++    fontSize: 14,
++    color: Colors.dark.textSecondary,
++    marginTop: 2,
++  },
++  deletedBadge: {
++    backgroundColor: Colors.dark.error + '20',
++    paddingHorizontal: 8,
++    paddingVertical: 4,
++    borderRadius: 12,
++  },
++  deletedBadgeText: {
++    fontSize: 12,
++    color: Colors.dark.error,
++    fontWeight: '600',
+   },
+   chart: {
+     marginTop: 8,
+@@ -314,4 +370,87 @@ const styles = StyleSheet.create({
+     marginTop: 8,
+     textAlign: 'center',
+   },
++  modalOverlay: {
++    flex: 1,
++    backgroundColor: 'rgba(0, 0, 0, 0.5)',
++    justifyContent: 'flex-end',
++  },
++  modalContent: {
++    backgroundColor: Colors.dark.card,
++    borderTopLeftRadius: 20,
++    borderTopRightRadius: 20,
++    paddingTop: 20,
++    maxHeight: '80%',
++  },
++  modalHeader: {
++    flexDirection: 'row',
++    justifyContent: 'space-between',
++    alignItems: 'center',
++    paddingHorizontal: 20,
++    marginBottom: 16,
++  },
++  modalTitle: {
++    fontSize: 20,
++    fontWeight: 'bold',
++    color: Colors.dark.text,
++  },
++  modalSubtitle: {
++    fontSize: 14,
++    color: Colors.dark.textSecondary,
++    paddingHorizontal: 20,
++    marginBottom: 20,
++  },
++  fieldsList: {
++    maxHeight: 400,
++  },
++  fieldItem: {
++    flexDirection: 'row',
++    alignItems: 'center',
++    justifyContent: 'space-between',
++    paddingHorizontal: 20,
++    paddingVertical: 16,
++    borderBottomWidth: 1,
++    borderBottomColor: Colors.dark.border,
++  },
++  fieldItemLeft: {
++    flexDirection: 'row',
++    alignItems: 'center',
++    flex: 1,
++  },
++  fieldColorDot: {
++    width: 12,
++    height: 12,
++    borderRadius: 6,
++    marginRight: 12,
++  },
++  fieldItemInfo: {
++    flex: 1,
++  },
++  fieldItemName: {
++    fontSize: 16,
++    fontWeight: '600',
++    color: Colors.dark.text,
++  },
++  fieldItemPillar: {
++    fontSize: 14,
++    color: Colors.dark.textSecondary,
++    marginTop: 2,
++  },
++  fieldDeletedBadge: {
++    marginLeft: 8,
++    marginRight: 12,
++  },
++  doneButton: {
++    backgroundColor: Colors.dark.primary,
++    marginHorizontal: 20,
++    marginVertical: 20,
++    paddingVertical: 16,
++    borderRadius: 12,
++    alignItems: 'center',
++  },
++  doneButtonText: {
++    fontSize: 16,
++    fontWeight: '600',
++    color: 'white',
++  },
+ });
+\ No newline at end of file
